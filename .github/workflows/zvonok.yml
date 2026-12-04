@@ -1,0 +1,66 @@
+name: zvonok
+on:
+  issue_comment:
+    types: [created]
+concurrency:
+  group: zvonok
+  cancel-in-progress: false
+permissions:
+  contents: read
+  issues: write
+jobs:
+  answer:
+    if: github.event.issue.pull_request == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ISSUE: ${{ github.event.issue.number }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Номер
+        id: n
+        env:
+          BODY: ${{ github.event.comment.body }}
+          ACTOR: ${{ github.event.comment.user.login }}
+        run: |
+          P=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)
+          if [ "$P" != "admin" ] && [ "$P" != "write" ] && [ "$P" != "maintain" ]; then echo "ok=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          N=$(printf '%s' "$BODY" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | sed -nE 's/^[ВB]([0-9]{1,4})$/\1/p')
+          if [ -z "$N" ]; then
+            gh issue comment "$ISSUE" -R "$REPO" --body "⚠️ Формат: только \`В<N>\`, без текста. Удалите комментарий выше, если в нём есть подробности." >/dev/null
+            echo "ok=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "ok=1" >> "$GITHUB_OUTPUT"; echo "n=$N" >> "$GITHUB_OUTPUT"
+      - name: Данные
+        if: steps.n.outputs.ok == '1'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ secrets.CH_REPO }}
+          ref: spec
+          path: core
+          fetch-depth: 1
+          token: ${{ secrets.CH_TOKEN }}
+          persist-credentials: false
+      - name: Подготовка
+        id: p
+        if: steps.n.outputs.ok == '1'
+        run: bash core/spec/ci/zvonok/prep.sh "${{ steps.n.outputs.n }}"
+      - name: Ответ
+        if: steps.p.outputs.ok == '1'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          show_full_output: "false"
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 40
+            --allowedTools "Read,Grep,Glob,Write(/tmp/otvet.md),Write(/tmp/reshenie.txt)"
+          prompt: ${{ steps.p.outputs.prompt }}
+      - name: Запись
+        if: steps.p.outputs.ok == '1'
+        env:
+          CH_TOKEN: ${{ secrets.CH_TOKEN }}
+          CH_REPO: ${{ secrets.CH_REPO }}
+        run: bash core/spec/ci/zvonok/write.sh "${{ steps.n.outputs.n }}"
