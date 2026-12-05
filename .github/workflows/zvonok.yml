@@ -26,12 +26,23 @@ jobs:
         run: |
           P=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)
           if [ "$P" != "admin" ] && [ "$P" != "write" ] && [ "$P" != "maintain" ]; then echo "ok=0" >> "$GITHUB_OUTPUT"; exit 0; fi
-          N=$(printf '%s' "$BODY" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | sed -nE 's/^[ВB]([0-9]{1,4})$/\1/p')
+          T=$(printf '%s' "$BODY" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^`+//; s/`+$//')
+          # Решение Создателя (решение 2026-12-05 13:25, Вариант Б): «В<N>: утверждаю Вариант <буква>» — только от pahansol.
+          RN=$(printf '%s' "$T" | sed -nE 's/^(В|B)([0-9]{1,4}): утверждаю Вариант (А|Б|В|Г|Д|Е)$/\2/p')
+          RV=$(printf '%s' "$T" | sed -nE 's/^(В|B)([0-9]{1,4}): утверждаю Вариант (А|Б|В|Г|Д|Е)$/\3/p')
+          if [ -n "$RN" ] && [ -n "$RV" ]; then
+            if [ "$ACTOR" != "pahansol" ]; then
+              gh issue comment "$ISSUE" -R "$REPO" --body "⚠️ Решение принимает только @pahansol." >/dev/null
+              echo "ok=0" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            { echo "ok=1"; echo "kind=reshenie"; echo "n=$RN"; echo "v=$RV"; } >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          N=$(printf '%s' "$T" | sed -nE 's/^(В|B)([0-9]{1,4})$/\2/p')
           if [ -z "$N" ]; then
-            gh issue comment "$ISSUE" -R "$REPO" --body "⚠️ Формат: только \`В<N>\`, без текста. Удалите комментарий выше, если в нём есть подробности." >/dev/null
+            gh issue comment "$ISSUE" -R "$REPO" --body "⚠️ Формат: только \`В<N>\` или (только @pahansol) \`В<N>: утверждаю Вариант <буква>\`, без текста. Удалите комментарий выше, если в нём есть подробности." >/dev/null
             echo "ok=0" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          echo "ok=1" >> "$GITHUB_OUTPUT"; echo "n=$N" >> "$GITHUB_OUTPUT"
+          { echo "ok=1"; echo "kind=vopros"; echo "n=$N"; } >> "$GITHUB_OUTPUT"
       - name: Данные
         if: steps.n.outputs.ok == '1'
         uses: actions/checkout@v6
@@ -42,9 +53,15 @@ jobs:
           fetch-depth: 1
           token: ${{ secrets.CH_TOKEN }}
           persist-credentials: false
+      - name: Решение
+        if: steps.n.outputs.ok == '1' && steps.n.outputs.kind == 'reshenie'
+        env:
+          CH_TOKEN: ${{ secrets.CH_TOKEN }}
+          CH_REPO: ${{ secrets.CH_REPO }}
+        run: bash core/spec/ci/zvonok/resh.sh "${{ steps.n.outputs.n }}" "${{ steps.n.outputs.v }}"
       - name: Подготовка
         id: p
-        if: steps.n.outputs.ok == '1'
+        if: steps.n.outputs.ok == '1' && steps.n.outputs.kind == 'vopros'
         run: bash core/spec/ci/zvonok/prep.sh "${{ steps.n.outputs.n }}"
       - name: Ответ
         if: steps.p.outputs.ok == '1'
